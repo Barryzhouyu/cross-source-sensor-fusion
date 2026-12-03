@@ -26,5 +26,3 @@
 **/.env*
 **/*.pem
 **/*.key
-**/*bufferx*
-**/*buffer_x*
