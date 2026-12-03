@@ -36,6 +36,11 @@ this pipeline (clustering, node construction, node costs, rasters). Its
 `register()` entry point is an earlier tile-based matcher; that method is not
 the pipeline above.
 
+## Results
+
+Success counts and ablations on ARKitScenes and ScanNet++ are in
+[RESULTS.md](RESULTS.md).
+
 ## Code Map
 
 | Area | Contents |

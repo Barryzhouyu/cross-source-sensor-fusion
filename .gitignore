@@ -2,6 +2,7 @@
 /*
 !/.gitignore
 !/README.md
+!/RESULTS.md
 !/fgw_tile_registration.py
 !/arkit/
 !/method/
