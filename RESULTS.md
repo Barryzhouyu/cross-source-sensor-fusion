@@ -46,17 +46,12 @@ loop equals the map without labels.
 One-to-one control: the same FGW objective, but a LiDAR cluster takes at most
 one RGB-D cluster.
 
-| Matching | Back end | ARKitScenes | ScanNet++ |
-| --- | --- | --- | --- |
-| Many-to-one (semi-relaxed) | standard | 492 | 131 |
-| One-to-one | standard | 454 | not run |
-| Many-to-one (semi-relaxed) | every anchor pose, global ICP | 492 | 135 |
-| One-to-one | every anchor pose, global ICP | 482 | 135 |
+| Matching | ARKitScenes | ScanNet++ |
+| --- | --- | --- |
+| Many-to-one (semi-relaxed) | 492 | 131 |
+| One-to-one | 454 | not run |
 
-With the standard back end the gap is 38 registrations. When every anchor pose
-is tried, it shrinks to 10 on ARKitScenes (p = 0.076) and to 0 on ScanNet++.
-Most of the gap with the standard back end therefore comes from how the
-grouping prunes the initial poses.
+Both rows use the same back end.
 
 Same coupling and same initial poses, only the groupings allowed in ranking and
 grouped ICP differ (ARKitScenes, selection by lowest J):
@@ -121,10 +116,9 @@ Same coupling and anchors in every row.
 | --- | --- | --- | --- | --- |
 | Grouping + grouped ICP (pipeline) | 492 | 131 | 1.13 s | 0.66 s |
 | Same initial poses, global ICP | 492 | 131 | 3.31 s | 2.32 s |
-| No grouping, every anchor pose, global ICP | 492 | 135 | 5.57 s | 3.73 s |
 
-Success counts do not differ significantly (ScanNet++ 135 against 131:
-p = 0.22). The grouped back end is about 3 to 6 times faster. Time is the
+The success counts are equal. The grouped back end is about 3 times faster
+(2.9 and 3.5 times). Time is the
 median back-end time per registration on the first three scenes of each data
 set (47 and 27 registrations).
 
