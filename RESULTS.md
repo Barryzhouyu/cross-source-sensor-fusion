@@ -2,7 +2,7 @@
 
 Numbers produced with the pipeline in this repository. Raw outputs are not
 bundled. The success counts were recomputed from the raw outputs on 2026-12-03,
-except Section 11; the timing, failure-stage and map-quality numbers are taken
+except Section 12; the timing, failure-stage and map-quality numbers are taken
 from the summaries saved when those experiments were run.
 
 ## Protocol
@@ -41,24 +41,51 @@ Limits that apply to every table:
 ScanNet++ has one video per scene, so there is no second visit and the closed
 loop equals the map without labels.
 
-## 2. Does the many-to-one grouping help?
+## 2. Comparison with other methods
+
+Map without labels, the same registrations for every method, and the same final
+ICP after every method.
+
+| Method | ARKitScenes (502) | ScanNet++ (145) |
+| --- | --- | --- |
+| Global ICP from 8 yaw angles | 180 | 86 |
+| FPFH + TEASER++ | 347 | 86 |
+| FPFH + RANSAC | 399 | 99 |
+| ROMAN association (CLIPPER) on our clusters | 392 | 100 |
+| Lowest node cost per cluster, no further steps | 256 | 80 |
+| Ours | 492 | 131 |
+
+- ROMAN is used as an adaptation: its association step with its default
+  parameters, on our RGB-D and LiDAR clusters, with the point-cloud feature in
+  place of its image feature, because the map has no images. With the clusters
+  of ROMAN's own RGB-D front end it gives 337 on ARKitScenes.
+- The parameters of the FPFH baselines were not tuned on these data.
+- Learned registration networks are not part of this table.
+
+SlideMatch needs class names on the map, so it is compared only on the 283
+ARKitScenes registrations made on a refined map, with the same clusters and
+class names (our NumPy port of the official matching, followed by the same
+final ICP): ours 283 / 283, SlideMatch 276 / 283 (p = 0.016).
+
+## 3. Does the many-to-one grouping help?
 
 The coupling and the initial poses are kept fixed. Only the groupings that may
-rank the initial poses and constrain ICP are changed (ARKitScenes, selection by
-lowest J, error before the final ICP). Every grouping keeps its three best
-initial poses.
+rank the initial poses and constrain ICP are changed (selection by lowest J,
+error before the final ICP). Every grouping keeps its three best initial poses.
 
-| Groupings used | Refined poses | Correct of 502 |
-| --- | --- | --- |
-| One-to-one grouping only | up to 3 | 466 |
-| Full many-to-one grouping only | up to 3 | 484 |
-| At most two RGB-D clusters per LiDAR cluster | up to 6 | 482 |
-| At most three | up to 9 | 487 |
-| All four groupings (pipeline) | up to 12 | 492 |
+| Groupings used | Refined poses (median) | ARKitScenes (502) | ScanNet++ (145) |
+| --- | --- | --- | --- |
+| One-to-one grouping only | 3 | 466 | 124 |
+| Full many-to-one grouping only | 3 | 484 | 125 |
+| At most two RGB-D clusters per LiDAR cluster | 6 | 482 | 127 |
+| At most three | 9 | 487 | 130 |
+| All four groupings (pipeline) | 12 | 492 | 130 |
 
 With the same number of refined poses, the full many-to-one grouping gives 18
-more correct registrations than the one-to-one grouping (484 against 466). The
-progressive groupings add 8 more (492).
+more correct registrations than the one-to-one grouping on ARKitScenes (25
+registrations only it solves against 7, p = 0.002). On ScanNet++ the two are
+equal (125 against 124, p = 1.0). Using all four groupings adds 8 on
+ARKitScenes and 5 on ScanNet++.
 
 One-to-one control at the matching level: the same FGW objective and back end,
 but a LiDAR cluster takes at most one RGB-D cluster. It gives 454 against 492 on
@@ -66,7 +93,7 @@ ARKitScenes (not run on ScanNet++). This control changes the coupling and, with
 it, the groupings and the initial poses that are kept, so it does not separate
 these effects. The table above does.
 
-## 3. Controlled fragmentation, and other structure costs
+## 4. Controlled fragmentation, and other structure costs
 
 Ground-truth objects are the LiDAR nodes; the RGB-D points of every object are
 cut into k fragments. The table gives the share of fragments (%) assigned to
@@ -96,7 +123,7 @@ ScanNet++, 15 videos (12 at k = 8, where three videos exceed the node limit):
 The tolerant and containment costs in `arkit/tolerant_gw.py` are below the
 standard cost at every k. They were tested only here, not in the full pipeline.
 
-## 4. Does the structure term help?
+## 5. Does the structure term help?
 
 ARKitScenes, structure weight 0.8 against 0:
 
@@ -110,7 +137,7 @@ The first two rows use an earlier map refinement; the third row is the same
 with either refinement. The rule of the third row was chosen after seeing these
 scenes, and its total cannot be told apart from "never".
 
-## 5. Does the grouped back end help?
+## 6. Does the grouped back end help?
 
 Same coupling and anchors in every row.
 
@@ -124,7 +151,7 @@ The success counts are equal. The grouped back end is about 3 times faster
 median back-end time per registration on the first three scenes of each data
 set (47 and 27 registrations).
 
-## 6. Candidate selection
+## 7. Candidate selection
 
 ARKitScenes, the same candidates per registration (median 12), different
 selection rules:
@@ -149,7 +176,7 @@ Success when J may choose only among the first b candidates:
 | ARKitScenes | 455 | 474 | 488 | 490 | 492 |
 | ScanNet++ | 118 | 122 | 128 | 130 | 130 |
 
-## 7. Where the failures come from
+## 8. Where the failures come from
 
 The 24 failures of the main configuration (10 ARKitScenes, 14 ScanNet++):
 
@@ -162,7 +189,7 @@ The 24 failures of the main configuration (10 ARKitScenes, 14 ScanNet++):
 So 21 of 24 failures are decided before ICP starts, and selection by J is not a
 cause.
 
-## 8. Is the acceptance gate reliable?
+## 9. Is the acceptance gate reliable?
 
 ARKitScenes, J after the final ICP. Correct registrations have J up to 0.207,
 wrong ones J from 0.220.
@@ -180,7 +207,7 @@ Closed loop with and without the gate (ARKitScenes):
 | Gate on | 62 / 66 | 0 | 496 / 502 |
 | Gate off | 66 / 66 | 6 | 466 / 502 |
 
-## 9. Is map refinement beneficial?
+## 10. Is map refinement beneficial?
 
 Registration (ARKitScenes): the 283 registrations made on a refined map are all
 correct; the same 283 on the unrefined map give 279.
@@ -198,7 +225,7 @@ mean class accuracy 74.6 % and mean IoU 61.3 %. Refinement also splits more
 objects and creates many small clusters outside the annotated boxes, which the
 metrics above do not score.
 
-## 10. Node mass in the semi-relaxed FGW
+## 11. Node mass in the semi-relaxed FGW
 
 | Mass of an RGB-D cluster | ARKitScenes | ScanNet++ | Clusters sent to their true LiDAR cluster |
 | --- | --- | --- | --- |
@@ -213,7 +240,7 @@ clusters under every mass definition, and ranking anchors by the row-normalised
 coupling would select the same anchors. That variant was not run.
 Scripts: `arkit/run_wmass.sh`, `arkit/sum_wmass.py`.
 
-## 11. Robustness to the clustering
+## 12. Robustness to the clustering
 
 ARKitScenes, RGB-D clusters from FastSAM, different LiDAR clusterings:
 
@@ -227,7 +254,7 @@ ARKitScenes, RGB-D clusters from FastSAM, different LiDAR clusterings:
 No wrong pose is accepted in any of them. The differences over scenes are not
 significant (p = 0.125 for the last two rows against DBSCAN).
 
-## 12. Changes that were tested and not adopted
+## 13. Changes that were tested and not adopted
 
 | Change | ARKitScenes | ScanNet++ |
 | --- | --- | --- |
@@ -248,7 +275,3 @@ matchings on the same nodes are tried and the lowest J wins) is implemented as
 
 The retry was designed after looking at these failures. Its runtime and its
 effect in the closed loop have not been measured.
-
-## Not included
-
-Comparisons with other registration methods are not reported in this file.
