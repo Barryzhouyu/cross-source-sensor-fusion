@@ -41,28 +41,30 @@ Limits that apply to every table:
 ScanNet++ has one video per scene, so there is no second visit and the closed
 loop equals the map without labels.
 
-## 2. Does many-to-one matching help?
+## 2. Does the many-to-one grouping help?
 
-One-to-one control: the same FGW objective, but a LiDAR cluster takes at most
-one RGB-D cluster.
+The coupling and the initial poses are kept fixed. Only the groupings that may
+rank the initial poses and constrain ICP are changed (ARKitScenes, selection by
+lowest J, error before the final ICP). Every grouping keeps its three best
+initial poses.
 
-| Matching | ARKitScenes | ScanNet++ |
+| Groupings used | Refined poses | Correct of 502 |
 | --- | --- | --- |
-| Many-to-one (semi-relaxed) | 492 | 131 |
-| One-to-one | 454 | not run |
+| One-to-one grouping only | up to 3 | 466 |
+| Full many-to-one grouping only | up to 3 | 484 |
+| At most two RGB-D clusters per LiDAR cluster | up to 6 | 482 |
+| At most three | up to 9 | 487 |
+| All four groupings (pipeline) | up to 12 | 492 |
 
-Both rows use the same back end.
+With the same number of refined poses, the full many-to-one grouping gives 18
+more correct registrations than the one-to-one grouping (484 against 466). The
+progressive groupings add 8 more (492).
 
-Same coupling and same initial poses, only the groupings allowed in ranking and
-grouped ICP differ (ARKitScenes, selection by lowest J):
-
-| Groupings allowed | Correct of 502 |
-| --- | --- |
-| At most one RGB-D cluster per LiDAR cluster | 466 |
-| At most two | 482 |
-| At most three | 487 |
-| Full many-to-one grouping only | 484 |
-| All of the above (pipeline) | 492 |
+One-to-one control at the matching level: the same FGW objective and back end,
+but a LiDAR cluster takes at most one RGB-D cluster. It gives 454 against 492 on
+ARKitScenes (not run on ScanNet++). This control changes the coupling and, with
+it, the groupings and the initial poses that are kept, so it does not separate
+these effects. The table above does.
 
 ## 3. Controlled fragmentation, and other structure costs
 
