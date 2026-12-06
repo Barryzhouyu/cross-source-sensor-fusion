@@ -123,6 +123,13 @@ ScanNet++, 15 videos (12 at k = 8, where three videos exceed the node limit):
 The tolerant and containment costs in `arkit/tolerant_gw.py` are below the
 standard cost at every k. They were tested only here, not in the full pipeline.
 
+Other matchers on the same fragments:
+
+<p>
+  <img src="figures/fragmentation_arkitscenes.png" width="49%" alt="Controlled fragmentation, ARKitScenes">
+  <img src="figures/fragmentation_scannetpp.png" width="49%" alt="Controlled fragmentation, ScanNet++">
+</p>
+
 ## 5. Does the structure term help?
 
 ARKitScenes, structure weight 0.8 against 0:

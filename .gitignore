@@ -9,6 +9,7 @@
 !/data_preprocessing/
 !/evaluation/
 !/experiments/
+!/figures/
 /arkit/*
 !/arkit/*.py
 !/arkit/*.sh
