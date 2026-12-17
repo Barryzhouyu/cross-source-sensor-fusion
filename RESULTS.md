@@ -123,11 +123,53 @@ ScanNet++, 15 videos (12 at k = 8, where three videos exceed the node limit):
 The tolerant and containment costs in `arkit/tolerant_gw.py` are below the
 standard cost at every k. They were tested only here, not in the full pipeline.
 
-Other matchers on the same fragments:
+One object cut into k fragments:
+
+<p>
+  <img src="figures/fragmentation_example.png" width="98%" alt="One object cut into k RGB-D fragments">
+</p>
+
+Other matchers on the same fragments. The dotted line is the limit of a
+one-to-one matcher, which can assign at most one fragment per object (100/k).
 
 <p>
   <img src="figures/fragmentation_arkitscenes.png" width="49%" alt="Controlled fragmentation, ARKitScenes">
   <img src="figures/fragmentation_scannetpp.png" width="49%" alt="Controlled fragmentation, ScanNet++">
+</p>
+
+### Real fragmentation
+
+No object is cut by hand: the RGB-D clusters are the FastSAM clusters and the
+LiDAR clusters the DBSCAN clusters of the registrations of Section 1. The true
+LiDAR cluster of an RGB-D cluster is the one holding most of its points at the
+true pose (at least 30 % of its points within 0.2 m of a LiDAR cluster). RGB-D
+clusters are grouped by how many RGB-D clusters share their true LiDAR cluster.
+Share of the RGB-D clusters (%) assigned to their true LiDAR cluster, all
+groups pooled:
+
+| Matching | ARKitScenes (502) | ScanNet++ (145) | Husky (92) |
+| --- | --- | --- | --- |
+| Semi-relaxed FGW (pipeline) | 70.9 | 49.1 | 33.1 |
+| Node cost only | 62.1 | 50.3 | 43.8 |
+| Balanced FGW | 21.1 | 34.8 | 9.0 |
+| One-to-one FGW | 8.1 | 9.0 | 2.8 |
+| ROMAN association (CLIPPER) | 4.7 | 5.6 | 1.2 |
+
+- Balanced FGW fixes the mass every LiDAR cluster receives (1/K). It allows
+  many-to-one assignments, but only in equal shares, and it must send mass to
+  LiDAR clusters the piece does not see. Its share drops as fragmentation grows
+  (ARKitScenes: 40 % for one RGB-D cluster per LiDAR cluster, 16 % for eight or
+  more).
+- Node cost only assigns almost every RGB-D cluster; the semi-relaxed FGW
+  leaves more of them unmatched (unmatched counts as wrong here) and makes
+  fewer wrong assignments: for eight or more RGB-D clusters per LiDAR cluster,
+  14-17 % wrong against 33-50 % for node cost only.
+- Husky: the reference pose is the ICP of the whole walk, not ground truth.
+
+<p>
+  <img src="figures/real_fragmentation_arkitscenes.png" width="32%" alt="Real fragmentation, ARKitScenes">
+  <img src="figures/real_fragmentation_scannetpp.png" width="32%" alt="Real fragmentation, ScanNet++">
+  <img src="figures/real_fragmentation_husky.png" width="32%" alt="Real fragmentation, Husky">
 </p>
 
 ## 5. Does the structure term help?
@@ -282,3 +324,43 @@ matchings on the same nodes are tried and the lowest J wins) is implemented as
 
 The retry was designed after looking at these failures. Its runtime and its
 effect in the closed loop have not been measured.
+
+## 14. Computational cost
+
+Matching time on the controlled experiment of Section 4 (median, ms). CLIPPER
+runs on the CPU, the other methods on the GPU. SG-Reg uses ground-truth class
+names. N RGB-D clusters, K LiDAR clusters, d feature dimension.
+
+| Matching | Complexity per iteration | k = 1 | k = 8 |
+| --- | --- | --- | --- |
+| Node cost only | O(NKd) | 0.8 | 0.9 |
+| One-to-one FGW | O(N²K + NK²), plus an assignment problem | 2.7 | 4.9 |
+| ROMAN association (CLIPPER) | O(N²K²) | 6.0 | 19.3 |
+| SG-Reg | network | 64 | 81 |
+| Semi-relaxed FGW (pipeline) | O(N²K + NK²) | 1.5 | 2.1 |
+
+Registration time per piece against global ICP, on 3 ARKitScenes scenes (47
+registrations) and 3 ScanNet++ scenes (27 registrations); RTX 4070 SUPER,
+everything on the GPU. Median wall-clock time of one registration (s) and
+success rate (%). Global ICP aligns the centroids, starts from S evenly spaced
+yaw angles, runs point-to-point ICP on the whole map and keeps the pose with
+the lowest objective. Ours includes the FGW matching.
+
+| Method | ARKitScenes time | ARKitScenes success | ScanNet++ time | ScanNet++ success |
+| --- | --- | --- | --- | --- |
+| Global ICP, S = 4 | 0.24 | 97.9 | 0.26 | 48.1 |
+| Global ICP, S = 8 | 0.45 | 97.9 | 0.46 | 63.0 |
+| Global ICP, S = 16 | 0.86 | 100 | 0.87 | 70.4 |
+| Global ICP, S = 32 | 1.68 | 100 | 1.70 | 70.4 |
+| Ours | 0.26 | 100 | 0.22 | 92.6 |
+
+- The time of global ICP grows linearly with S. On ScanNet++ its success stops
+  at 70.4 %: per scene, the median distance between the centroid of a piece
+  (at the true pose) and the centroid of the map is 0.6-1.5 m, beyond the
+  0.5 m reach of the first ICP stage, so more yaw angles do not help.
+- On these ARKitScenes scenes that distance is 0.24 m (median over the
+  successful registrations), inside that reach, so global ICP succeeds there.
+
+<p>
+  <img src="figures/registration_cost.png" width="98%" alt="Registration time and success, global ICP against ours">
+</p>
