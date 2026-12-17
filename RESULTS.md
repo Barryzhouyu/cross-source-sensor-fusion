@@ -165,6 +165,7 @@ groups pooled:
   fewer wrong assignments: for eight or more RGB-D clusters per LiDAR cluster,
   14-17 % wrong against 33-50 % for node cost only.
 - Husky: the reference pose is the ICP of the whole walk, not ground truth.
+- Balanced FGW: `arkit/real_bal.py` (same nodes, node cost and structure term).
 
 <p>
   <img src="figures/real_fragmentation_arkitscenes.png" width="32%" alt="Real fragmentation, ARKitScenes">
@@ -344,7 +345,9 @@ registrations) and 3 ScanNet++ scenes (27 registrations); RTX 4070 SUPER,
 everything on the GPU. Median wall-clock time of one registration (s) and
 success rate (%). Global ICP aligns the centroids, starts from S evenly spaced
 yaw angles, runs point-to-point ICP on the whole map and keeps the pose with
-the lowest objective. Ours includes the FGW matching.
+the lowest objective. Ours includes the FGW matching. Both run with
+`arkit/run_arkit_seq_pg_P.py --timing --gpu` (GPU back end in `arkit/gpu_icp.py`;
+global ICP: `--var=icponly --icpstarts=S`).
 
 | Method | ARKitScenes time | ARKitScenes success | ScanNet++ time | ScanNet++ success |
 | --- | --- | --- | --- | --- |

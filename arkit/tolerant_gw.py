@@ -6,7 +6,7 @@ true grouping: deviations within the radii are not penalised (j = l: tolerance =
 import numpy as np
 import torch
 
-DEV = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+DEV = torch.device('cuda' if torch.cuda.is_available() else 'cpu'); ITERS = []
 
 
 def tolerant_tensor(CS, CL, r, scale=10.0):
@@ -20,7 +20,12 @@ def standard_tensor(CS, CL):
 
 def srfgw_tensor(M, L, w, alpha=0.8, n_init=12, seed=0, max_iter=500, tol=1e-9):
     """[(objective, G)] for every init; G >= 0, G 1 = w.  L = None is allowed when alpha == 0 (structure term unused): the tensor, which
-    grows as (#rows x #cols)^2, is then not needed; the iterates are the same, since every L term is multiplied by alpha."""
+    grows as (#rows x #cols)^2, is then not needed; the iterates are the same, since every L term is multiplied by alpha.
+    L = (CS, CL) (2026-12-12, complexity analysis): the standard squared-loss tensor L_ikjl = (CS_ik - CL_jl)^2 on the first K = len(CL)
+    columns (further columns of M, e.g. the 'unmatched' one, have no structure term) is applied in factorised form,
+        (L x X)_ij = (CS^2 r)_i + (CL^2 c)_j - 2 (CS X CL^T)_ij,   r = row sums, c = column sums of X over the K columns,
+    i.e. O(N^2 K + N K^2) time and O(N^2 + K^2) memory per iteration instead of O(N^2 K^2) for the dense tensor; same iterates up to rounding.
+    ITERS[-1] = number of conditional-gradient iterations of the last call."""
     assert L is not None or alpha == 0
     rng = np.random.default_rng(seed); G0 = [w[:, None] * np.ones((1, M.shape[1])) / M.shape[1]]
     for _ in range(1, n_init):
@@ -29,11 +34,18 @@ def srfgw_tensor(M, L, w, alpha=0.8, n_init=12, seed=0, max_iter=500, tol=1e-9):
     Mt, wt, G = T_(M), T_(w), T_(np.stack(G0))
     if L is None:
         TG = lambda X: torch.zeros_like(X)
+    elif isinstance(L, tuple):
+        CSt, CLt = T_(L[0]), T_(L[1]); CS2, CL2 = CSt ** 2, CLt ** 2; K_ = CLt.shape[0]
+
+        def TG(X):
+            Xk = X[:, :, :K_]; out = torch.zeros_like(X)
+            out[:, :, :K_] = (Xk.sum(2) @ CS2.T)[:, :, None] + (Xk.sum(1) @ CL2.T)[:, None, :] - 2 * (CSt @ Xk @ CLt.T)
+            return out
     else:
         Lt = T_(L); TG = lambda X: torch.einsum('abjk,nbk->naj', Lt, X)
     f = lambda X, TX: (1 - alpha) * (Mt * X).sum((1, 2)) + alpha * (X * TX).sum((1, 2))
     T = TG(G); fo = f(G, T)
-    for _ in range(max_iter):
+    for it in range(max_iter):
         grad = (1 - alpha) * Mt + 2 * alpha * T
         D = torch.zeros_like(G).scatter_(2, grad.argmin(2, keepdim=True), wt[None, :, None].expand(len(G), -1, 1)) - G
         TD = TG(D); qa = alpha * (D * TD).sum((1, 2)); qb = (1 - alpha) * (Mt * D).sum((1, 2)) + 2 * alpha * (D * T).sum((1, 2))
@@ -42,6 +54,7 @@ def srfgw_tensor(M, L, w, alpha=0.8, n_init=12, seed=0, max_iter=500, tol=1e-9):
         done = ((fo - fn).abs() <= tol * fo.abs().clamp_min(1e-12)).all(); fo = fn
         if done:
             break
+    ITERS.append(it + 1)
     return [(float(c), g) for c, g in zip(fo.cpu().numpy(), G.cpu().numpy())]
 
 

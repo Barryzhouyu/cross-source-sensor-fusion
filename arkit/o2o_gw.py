@@ -14,12 +14,21 @@ def vertex(C, w):
 
 
 def fgw_one2one(M, L, w, alpha=0.8, n_init=12, seed=0, max_iter=500, tol=1e-9):
-    """[(objective, G)] for every init; G >= 0, G 1 = w, column sums of the real columns <= the mass of one row."""
+    """[(objective, G)] for every init; G >= 0, G 1 = w, column sums of the real columns <= the mass of one row.
+    L = (CS, CL) (2026-12-13): factorised squared-loss structure term on the first K = len(CL) columns, as tolerant_gw.srfgw_tensor; same iterates."""
     assert np.allclose(w, w[0]), 'one-to-one needs equal row masses'
     rng = np.random.default_rng(seed); G0 = [vertex(M, w)] + [vertex(rng.random(M.shape), w) for _ in range(1, n_init)]
     T_ = lambda a: torch.tensor(a, dtype=torch.float64, device=DEV)
-    Mt, Lt, G = T_(M), T_(L), T_(np.stack(G0))
-    TG = lambda X: torch.einsum('abjk,nbk->naj', Lt, X)
+    Mt, G = T_(M), T_(np.stack(G0))
+    if isinstance(L, tuple):
+        CSt, CLt = T_(L[0]), T_(L[1]); CS2, CL2 = CSt ** 2, CLt ** 2; K_ = CLt.shape[0]
+
+        def TG(X):
+            Xk = X[:, :, :K_]; out = torch.zeros_like(X)
+            out[:, :, :K_] = (Xk.sum(2) @ CS2.T)[:, :, None] + (Xk.sum(1) @ CL2.T)[:, None, :] - 2 * (CSt @ Xk @ CLt.T)
+            return out
+    else:
+        Lt = T_(L); TG = lambda X: torch.einsum('abjk,nbk->naj', Lt, X)
     f = lambda X, TX: (1 - alpha) * (Mt * X).sum((1, 2)) + alpha * (X * TX).sum((1, 2))
     T = TG(G); fo = f(G, T)
     for _ in range(max_iter):

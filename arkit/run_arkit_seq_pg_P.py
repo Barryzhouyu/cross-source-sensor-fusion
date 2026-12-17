@@ -13,11 +13,18 @@ full; min J over the chain ends.  chainv = the same, but a stage is kept only if
 --featlog: for every node cost M that is computed, store per RGB-D node the rank of its true LiDAR node (pkl key 'featlog'); the results do not change.
 --asw: alpha = 0 (no structure term) once the map has labels (M from CLIP); alpha = 0.8 on the map without labels as usual.
 --nogate: the J gate is off, every visit updates the map with its estimated pose.
+--flip=180|4|180m|4m (2026-12-14): if J of the returned pose is above the gate, the registered cloud turned by 180 deg (4: 90, 180, 270) about its own
+  centroid (m: also about the centroid and the box centre of the LiDAR map)
+  is refined by the final ICP as well, lowest J wins (180-deg ambiguity of the Husky lab).  Timed with the registration.  Suffix _flip<x>.
 --w=uni|sqrt|pts (2026-12-03, run_wmass.sh): mass of the RGB-D nodes in the semi-relaxed FGW = uniform (the default, uni only adds the log and the
   suffix), sqrt(points) or points; with --log also the largest share of every node's mass on one column and the 8 anchors.  Suffix _w<x>.
 --arank=pi: the anchors are ranked by the row-normalised coupling G_ij / w_i instead of G_ij (the same order when the mass is uniform).  Suffix _api.
 --refine=b: map refinement B (refine_b.py: Mask2Former segments, evidence accumulated over the accepted visits, region merging) instead of
   refinement A; the LiDAR clusters of the refined map still carry the pooled CLIP embeddings of their best views for the labelled-map cost.
+--gpu (2026-12-16): the back end on CUDA (gpu_icp.py): grouped / plain ICP, grouped score, J, voxel filters, icponly; the LiDAR cluster
+  features pooled once per map state.  Suffix _gpu.  --icpstarts=N (with --var=icponly --gpu): N yaw starts evenly spaced instead of 8.  Suffix _stN.
+--dense: the structure term as the dense (n x n x K+1 x K+1) tensor, as in all runs before 2026-12-13; default since then = factorised form
+  (same couplings, see tolerant_gw.srfgw_tensor).  Suffix _dense.
 --cands (with --var=prog): on the map without labels, log every candidate pose and the result of every selection rule (cand_select.py).
 Ablations: semonly = prog with alpha = 0 (no GW structure term, node cost M only); icponly = no matching: centroids aligned, 8 yaw starts
 (every 45 deg), global ICP from each, min J.
@@ -55,8 +62,11 @@ LOGF = '--log' in sys.argv; SUF += '_log' if LOGF else ''; LOG = {}; CANDS = '--
 GICP = next((a.split('=')[1] for a in sys.argv if a.startswith('--gicp=')), 'grouped'); SUF += f'_{GICP}icp' if GICP != 'grouped' else ''
 GONLY = '--gonly' in sys.argv; SUF += '_gonly' if GONLY else ''
 WMODE = next((a.split('=')[1] for a in sys.argv if a.startswith('--w=')), None); SUF += f'_w{WMODE}' if WMODE else ''; ARANK = '--arank=pi' in sys.argv; SUF += '_api' if ARANK else ''   # --w / --arank=pi (2026-12-03): node mass ablation, see the docstring
+FLIP = next((x.split('=')[1] for x in sys.argv if x.startswith('--flip=')), None); SUF += f'_flip{FLIP}' if FLIP else ''   # --flip=180|4 (2026-12-14), see the docstring
 RETRY = '--retry' in sys.argv; SUF += '_retry' if RETRY else ''; QBI = '--qbi' in sys.argv; SUF += '_qbi' if QBI else ''; SUPPORT = '--support' in sys.argv; SUF += '_support' if SUPPORT else ''; DIAG = '--diag' in sys.argv; SUF += '_diag' if DIAG else ''; GDIAG = '--gdiag' in sys.argv; SUF += '_gdiag' if GDIAG else ''; DIAGK = set(os.environ.get('DIAG_KEYS', '').split()); SUF += '_keys' if DIAGK and SUPPORT else ''   # --diag (2026-12-02, diag_icp.py): failure diagnosis of the back end; DIAG_KEYS = only these pieces
-TIMING = '--timing' in sys.argv; SUF += '_timing' if TIMING else ''
+TIMING = '--timing' in sys.argv; SUF += '_timing' if TIMING else ''; GPU = '--gpu' in sys.argv; SUF += '_gpu' if GPU else ''; NST = next((int(a.split('=')[1]) for a in sys.argv if a.startswith('--icpstarts=')), None); SUF += f'_st{NST}' if NST else '';      # --gpu (2026-12-16): back end on CUDA (gpu_icp.py)
+REFSTATS = '--refstats' in sys.argv; SUF += '_refstats' if REFSTATS else '';      # --refstats (2026-12-13): no registration; per piece, at the reference pose: J_ref, footprint, share of the map footprint, RGB-D nodes
+DENSE = '--dense' in sys.argv; SUF += '_dense' if DENSE else ''     # --dense (2026-12-13): dense 4-D structure tensor as before (default now factorised)
 SLIDE = '--slide' in sys.argv; SUF += '_slide' if SLIDE else ''      # --slide (2026-12-01): SlideMatch (slidematch.py) on every piece registered on the LABELLED map, same nodes / CLIP class names / map state as ours, + the same final ICP -> err/yaw/ok/inl/sec_slide; the map-without-labels registrations (G) are skipped (they do not change the map)      # --timing (2026-12-01): per registration the back-end seconds (column sec_G / sec_ours)      # --gonly (2026-11-30): only the registrations on the map without labels (ok_G); no labelled map, no map update   # --gicp=plain|noguide (2026-11-30): controls of grouped ICP, see progressive_grouping.register_hyps_anchor
 LENGTHS = [150, 'all']; H = (0.05, 2.4)
 LENA = next((a.split('=')[1] for a in sys.argv if a.startswith('--len=')), None)             # --len=50,100: pieces of these lengths instead (length sweep)
@@ -72,10 +82,19 @@ if ICP:                                                  # same 4-DoF ICP as fgw
     TGT = o3d.t.geometry.PointCloud(o3c.Tensor(voxel(L_[(L_[:, 2] > 0.1) & (L_[:, 2] < 2.0)], 0.08), o3c.float32, CDEV))
 
 
+LFC = {}
+if GPU:
+    import gpu_icp
+    from progressive_grouping import anchor_poses as PG_anchor_poses
+
+
 def icp_ref(P, pose):
     if not ICP or pose is None:
         return pose
-    P = P[(P[:, 2] > 0.1) & (P[:, 2] < 2.0)]; src = o3d.t.geometry.PointCloud(o3c.Tensor(voxel(P, 0.08), o3c.float32, CDEV))
+    if GPU:                                             # --gpu: height filter and voxel filter on the GPU
+        P_ = gpu_icp.T(P); P_ = P_[(P_[:, 2] > 0.1) & (P_[:, 2] < 2.0)]; src = o3d.t.geometry.PointCloud(gpu_icp.o3(gpu_icp.voxel(P_, 0.08).float()))
+    else:
+        P = P[(P[:, 2] > 0.1) & (P[:, 2] < 2.0)]; src = o3d.t.geometry.PointCloud(o3c.Tensor(voxel(P, 0.08), o3c.float32, CDEV))
     T = np.eye(4); T[:2, :2] = rot2(pose[0]); T[:2, 3] = pose[1]
     for dmax in (0.5, 0.25, 0.15):
         T = TREG.icp(src, TGT, dmax, o3c.Tensor(T), TREG.TransformationEstimationPointToPoint(), TREG.ICPConvergenceCriteria(max_iteration=15)).transformation.cpu().numpy()
@@ -83,7 +102,30 @@ def icp_ref(P, pose):
     return math.atan2(T[1, 0], T[0, 0]), T[:2, 3].copy()
 
 
-QL = lid_all - [0, 0, fl]; QL = QL[(QL[:, 2] > H[0]) & (QL[:, 2] < H[1])]; TQ = cKDTree(QL)
+def jscore(Q, p):
+    if GPU:
+        return float(gpu_icp.J_batch(gpu_icp.T(Q), gpu_icp.T([p[0]]), gpu_icp.T(np.asarray(p[1])[None]))[0])
+    X = np.c_[Q[:, :2] @ rot2(p[0]).T + p[1], Q[:, 2]]; return float(np.mean(TQ.query(X, distance_upper_bound=J_DO)[0] > J_DO))
+
+
+def flip_rescue(Q, p):
+    """--flip: if J of the returned pose is above the gate, also try it turned about the centroid of the RGB-D points (180 deg, or 90/180/270),
+    each refined by the same final ICP; the lowest J wins (the original pose included)."""
+    if not FLIP or p is None:
+        return p
+    j0 = jscore(Q, p)
+    if j0 <= J_GATE:
+        return p
+    best = (j0, p); R0_ = rot2(p[0])
+    for th in ((np.pi,) if FLIP.startswith('180') else (np.pi / 2, np.pi, 3 * np.pi / 2)):
+        for o in (R0_ @ Q[:, :2].mean(0) + p[1],) + ((QL[:, :2].mean(0), (QL[:, :2].min(0) + QL[:, :2].max(0)) / 2) if FLIP.endswith('m') else ()):
+            y = p[0] + th; q = icp_ref(Q, (y, rot2(th) @ (p[1] - o) + o)); j = jscore(Q, q)          # the registered cloud turned by th about o
+            if j < best[0]:
+                best = (j, q)
+    return best[1]
+
+
+QL = lid_all - [0, 0, fl]; QL = QL[(QL[:, 2] > H[0]) & (QL[:, 2] < H[1])]; TQ = cKDTree(QL); gpu_icp.set_map(QL) if GPU else None; MAPC = {tuple(c) for c in np.floor(QL[:, :2] / 0.25).astype(int)}      # MAPC: 0.25 m cells of the map (--refstats)
 LC = lccp_clusters(venue, QL) if LSEG == 'lccp' else lidar_clusters(QL, LSEG or SEG); GTI = lidar_index(LC); WT = lidar_walls(QL) if SEG == 'wallgt' else None; lid0 = make_nodes(LC, tiles=False); R0 = Raster(lid0, bounds=QL)
 V = {}
 for vid in videos:
@@ -106,11 +148,16 @@ def sonata_cost(cam, lid):
     """M_pt = 1 - cos of cluster-mean Sonata features: camera clusters from the cache of this piece (same segment() order), LiDAR
     clusters (original or refined) pooled from the per-point LiDAR features (cluster points are a subset of QL)."""
     C = np.load(os.path.join(SDC, f'{venue}_{CUR}_feat.npy')); assert len(C) == len(cam['X']), (CUR, len(C), len(cam['X']))
-    z = np.load(os.path.join(SDC, f'{venue}_{CUR}.npz')); tz = cKDTree(z['coord'])          # the cached clusters are these clusters
-    assert all((z['label'][tz.query(p)[1]] == k).all() for k, p in enumerate(cam['pts'])), CUR
+    if GPU and id(lid['pts']) in LFC and LFC[id(lid['pts'])][0] is lid['pts']:      # --gpu: the LiDAR cluster features are a property of the map state,
+        return 1 - C @ LFC[id(lid['pts'])][1].T            # pooled once per map (as TGT / the hash indexes); the cache check of the RGB-D clusters is skipped
+    if not GPU:
+        z = np.load(os.path.join(SDC, f'{venue}_{CUR}.npz')); tz = cKDTree(z['coord'])          # the cached clusters are these clusters
+        assert all((z['label'][tz.query(p)[1]] == k).all() for k, p in enumerate(cam['pts'])), CUR
     L = []
     for p in lid['pts']:
         d, i = TQ.query(p); e = LPF[i[d < 1e-6]].mean(0) if (d < 1e-6).any() else np.zeros(LPF.shape[1]); L.append(e / max(np.linalg.norm(e), 1e-9))
+    if GPU:
+        LFC[id(lid['pts'])] = (lid['pts'], np.array(L))
     return 1 - C @ np.array(L).T
 
 
@@ -128,6 +175,8 @@ def cam_nodes(Q, views, fc, d):
 def reg(cam, lid, semantic, raster, Q, alpha=0.8):
     """Slide method on whole clusters: FGW coupling -> grouping hypotheses -> anchor initial guesses -> grouped ICP -> min J.
     VAR = semi (6 lowest semi-relaxed solutions), part (semi-relaxed + unmatched column, A2) or bal (balanced FGW + progressive grouping).  M = 1 - cos, or geometry (no labels)."""
+    if VAR == 'icponly' and GPU:
+        return gpu_icp.icponly(Q, lambda p0: icp_ref(Q, p0), *((np.arange(NST) * 360.0 / NST,) if NST else ()))
     if VAR == 'icponly':                                # ablation: global ICP only, 8 yaw starts at the aligned centroids, min J
         cQ, cL = Q[:, :2].mean(0), QL[:, :2].mean(0); best = None; Qv = voxel(Q, 0.1)
         for y in np.radians(np.arange(0, 360, 45)):
@@ -162,6 +211,8 @@ def reg(cam, lid, semantic, raster, Q, alpha=0.8):
         K = M.shape[1]
         if alpha == 0 and VAR != 'o2o':                 # no structure term: the (n x n x K+1 x K+1) tensor is not built (OOM with the hundreds of clusters of refinement B)
             L4 = None
+        elif VAR != 'o2o' and not DENSE:                # 2026-12-13: factorised structure term, O(n^2 K + n K^2) time and O(n^2 + K^2) memory per
+            L4 = (CS, CL)                               # iteration, same iterates as the dense tensor (tolerant_gw.srfgw_tensor); --dense = the old tensor (one-to-one keeps it)
         else:
             L4 = np.zeros((len(M), len(M), K + 1, K + 1)); L4[:, :, :K, :K] = standard_tensor(CS, CL)
         import o2o_gw                                   # --var=o2o: the same objective, a LiDAR node takes at most one RGB-D node
@@ -210,8 +261,11 @@ def reg(cam, lid, semantic, raster, Q, alpha=0.8):
             LOG[CUR]['gdiag'] = group_check(G, fulls, cX_, lX_, cam['pts'], lambda p: pose_error(p, Q[:, :2], *cam['gtp']))
         return C[sel['J']]['pose']
     GA = G / cam['w'][:, None] if ARANK else G           # --arank=pi: anchors ranked by the row-normalised coupling (share of the node's own mass)
-    p, jv, rec = register_hyps_anchor(hyps, anchors_of(GA), cam['X'][:, :2], lid['X'][:, :2], [voxel(q, 0.08) for q in cam['pts']], raster,
-                                     [cKDTree(q) for q in lid['pts']], lid['pts'], voxel(Q, 0.1), TQ, icp=GICP)
+    if GPU:                                             # --gpu: the same candidates, grouped ICP, J and selection on CUDA (gpu_icp.py)
+        p, jv, rec = gpu_icp.register_hyps_anchor(hyps, PG_anchor_poses(anchors_of(GA), cam['X'][:, :2], lid['X'][:, :2]), cam['pts'], raster, lid['pts'], Q, icp=GICP)
+    else:
+        p, jv, rec = register_hyps_anchor(hyps, anchors_of(GA), cam['X'][:, :2], lid['X'][:, :2], [voxel(q, 0.08) for q in cam['pts']], raster,
+                                         [cKDTree(q) for q in lid['pts']], lid['pts'], voxel(Q, 0.1), TQ, icp=GICP)
     if RETRY and VAR == 'prog':                         # --retry (2026-12-02): J above the gate -> other matchings on the same nodes, lowest J wins
         B_ = (cam['X'][:, :2], lid['X'][:, :2], [voxel(q, 0.08) for q in cam['pts']], raster, [cKDTree(q) for q in lid['pts']], lid['pts'], voxel(Q, 0.1), TQ)
         alts = [('main', p, jv)]
@@ -347,7 +401,7 @@ for v, A in enumerate(videos, 1):
     if GONLY:                                           # --gonly: no visit registration on the labelled map, no map update (the map without labels does not depend on them)
         eA, JA, acc, pose = (np.inf, np.inf), 1.0, False, None
     else:
-        CUR = f'{A}_all_0'; camA = cam_nodes(d['Q'], d['views'], d['fc'], d); pose = icp_ref(d['Q'], reg(camA, lidm, sem, Rm, d['Q']))
+        CUR = f'{A}_all_0'; camA = cam_nodes(d['Q'], d['views'], d['fc'], d); pose = flip_rescue(d['Q'], icp_ref(d['Q'], reg(camA, lidm, sem, Rm, d['Q'])))
         eA = pose_error(pose, d['Q'][:, :2], d['y0'], d['t0']); XA = np.c_[d['Q'][:, :2] @ rot2(pose[0]).T + pose[1], d['Q'][:, 2]]
         JA = float(np.mean(TQ.query(XA, distance_upper_bound=J_DO)[0] > J_DO)); acc = NOGATE or JA <= J_GATE          # --nogate: every visit updates the map (ablation of the J gate)
     n = len(d['kfs']); okc = {'G': 0, 'ours': 0}; N = 0
@@ -364,12 +418,20 @@ for v, A in enumerate(videos, 1):
                     rows.append(dict(visit=v, video=A, map_from_visits=len(pool), L=L, start=a, **{f'{k}_{m}': v_ for m in ('G', 'ours') for k, v_ in (('err', np.inf), ('yaw', np.inf), ('ok', 0), ('pose', ''))})); N += 1
                 continue
             row = dict(visit=v, video=A, map_from_visits=len(pool), L=L, start=a)
+            if REFSTATS:
+                XR = np.c_[Q[:, :2] @ rot2(d['y0']).T + d['t0'], Q[:, 2]]; cR = {tuple(c) for c in np.floor(XR[:, :2] / 0.25).astype(int)}
+                row |= {'J_ref': round(float(np.mean(TQ.query(XR, distance_upper_bound=J_DO)[0] > J_DO)), 4), 'area_m2': len(cR) * 0.0625,
+                        'map_cover': round(len(cR & MAPC) / len(MAPC), 4), 'n_cam': len(cam['X']), 'pts': len(Q),
+                        'map_m2': len(MAPC) * 0.0625, 'c_off': round(float(np.linalg.norm(XR[:, :2].mean(0) - QL[:, :2].mean(0))), 3)}   # (2026-12-16) c_off: piece centroid at the reference pose vs map centroid = the translation error of the icponly start
+                rows.append(row); N += 1; continue
             if GONLY:                                   # --gonly: only the map without labels; the labelled-map columns are left empty
                 row |= {'err_ours': np.inf, 'yaw_ours': np.inf, 'ok_ours': 0, 'pose_ours': ''}
             for m, ln, rr, s_ in ((('G', lid0, R0, False),) if not SLIDE else ()) + ((('ours', lidm, Rm, sem),) if not GONLY else ()):
-                t_reg = time.perf_counter(); p_ = icp_ref(Q, reg(cam, ln, s_, rr, Q)); t_reg = time.perf_counter() - t_reg; e, ye = pose_error(p_, Q[:, :2], d['y0'], d['t0'])
+                t_reg = time.perf_counter(); p_ = flip_rescue(Q, icp_ref(Q, reg(cam, ln, s_, rr, Q))); t_reg = time.perf_counter() - t_reg; e, ye = pose_error(p_, Q[:, :2], d['y0'], d['t0'])
                 if TIMING:
                     row[f'sec_{m}'] = round(t_reg, 4)       # --timing: FGW + candidate poses + ICP + J + final ICP of this registration
+                    XJ = np.c_[Q[:, :2] @ rot2(p_[0]).T + p_[1], Q[:, 2]] if p_ is not None else None          # (2026-12-13) J of the returned pose, as the visit gate J_A; after the clock
+                    row[f'J_{m}'] = round(float(np.mean(TQ.query(XJ, distance_upper_bound=J_DO)[0] > J_DO)), 4) if p_ is not None else 1.0
                 row |= {f'err_{m}': round(e, 3), f'yaw_{m}': round(ye, 2), f'ok_{m}': int(e < 0.5 and ye < 10),
                         f'pose_{m}': '' if p_ is None else f'{p_[0]:.6f} {p_[1][0]:.4f} {p_[1][1]:.4f}'}
             if SLIDE:
