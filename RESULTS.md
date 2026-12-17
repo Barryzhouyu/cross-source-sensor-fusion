@@ -129,8 +129,7 @@ One object cut into k fragments:
   <img src="figures/fragmentation_example.png" width="98%" alt="One object cut into k RGB-D fragments">
 </p>
 
-Other matchers on the same fragments. The dotted line is the limit of a
-one-to-one matcher, which can assign at most one fragment per object (100/k).
+Other matchers on the same fragments:
 
 <p>
   <img src="figures/fragmentation_arkitscenes.png" width="49%" alt="Controlled fragmentation, ARKitScenes">
