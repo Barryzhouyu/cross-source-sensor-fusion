@@ -327,55 +327,98 @@ effect in the closed loop have not been measured.
 
 ## 14. Computational cost
 
+All times are measured on the desktop (RTX 4070 SUPER, i7-14700F) with the GPU
+back end of `arkit/gpu_icp.py`; CLIPPER, whose official implementation runs only
+on the CPU, is the exception.
+
+### Matching
+
 Matching time on the controlled experiment of Section 4 (ARKitScenes, 66
 videos; median, ms). Every method gets the same clusters, features and cost
-matrix. CLIPPER runs on the CPU, the other methods on the GPU. SG-Reg is one
-forward pass of the published network with ground-truth class names. N RGB-D
-clusters (10 at k = 1, 80 at k = 8), K LiDAR clusters (median 10), d feature
-dimension.
+matrix. Each method is warmed up once; every call is then timed three times
+with CUDA synchronisation and the median is kept. FGW methods include 12
+initialisations. The assignment step of one-to-one FGW runs on the CPU. SG-Reg
+is one forward pass of the published network with ground-truth class names.
+N RGB-D clusters (10 at k = 1, 80 at k = 8), K LiDAR clusters (median 10), d
+feature dimension.
 
 | Matching | Complexity per iteration | k = 1 | k = 8 |
 | --- | --- | --- | --- |
-| Node cost only | O(NKd) | 0.8 | 0.9 |
-| One-to-one FGW | O(N²K + NK²), plus an assignment problem | 2.7 | 4.9 |
-| ROMAN association (CLIPPER) | O(N²K²) | 6.0 | 19.3 |
-| SG-Reg | network | 63.5 | 80.5 |
-| Semi-relaxed FGW (pipeline) | O(N²K + NK²) | 1.5 | 2.1 |
+| Node cost only | O(NKd) | 0.6 | 0.6 |
+| One-to-one FGW | O(N²K + NK²), plus an N x K assignment problem | 1.9 | 2.0 |
+| ROMAN association (CLIPPER, CPU) | O(N²K²) | 0.4 | 11.6 |
+| SG-Reg | network | 56.4 | 71.0 |
+| Semi-relaxed FGW (pipeline) | O(N²K + NK²) | 1.1 | 1.6 |
+
+At k = 1 CLIPPER is the fastest matcher; from k = 1 to k = 8 (8 times as many
+RGB-D clusters) its time grows 27-fold and ours 1.5-fold.
 
 <p>
   <img src="figures/matching_cost.png" width="70%" alt="Matching time per method at k = 1 and k = 8">
 </p>
 
-Registration time per piece against global ICP, on all registrations: 24
-ARKitScenes scenes (502 registrations) and 17 ScanNet++ scenes (145
-registrations); RTX 4070 SUPER, everything on the GPU. Median wall-clock time
-of one registration (s) and success rate (%). Global ICP aligns the centroids,
+### Registration against global ICP
+
+Time of one registration (median, s) and success rate (%, error < 0.5 m and
+< 10 deg) on all registrations: ARKitScenes (24 scenes, 502 registrations),
+ScanNet++ (17 scenes, 145) and Husky (room2 and lab, 92; success against the
+reference pose, which is not ground truth). Global ICP aligns the centroids,
 starts from S evenly spaced yaw angles, runs point-to-point ICP on the whole map
 and keeps the pose with the lowest objective. Ours includes the FGW matching.
-Both run with `arkit/run_arkit_seq_pg_P.py --timing --gpu --tag=all` (GPU back
-end in `arkit/gpu_icp.py`; global ICP: `--var=icponly --icpstarts=S`).
+Both run with `arkit/run_arkit_seq_pg_P.py --timing --gpu --tag=all` (global
+ICP: `--var=icponly --icpstarts=S`).
 
-| Method | Complexity | ARKitScenes time | ARKitScenes success | ScanNet++ time | ScanNet++ success |
-| --- | --- | --- | --- | --- | --- |
-| Global ICP, S = 4 | O(SIn) | 0.26 | 28.3 (142) | 0.25 | 51.7 (75) |
-| Global ICP, S = 8 | O(SIn) | 0.47 | 40.6 (204) | 0.44 | 66.2 (96) |
-| Global ICP, S = 16 | O(SIn) | 0.89 | 41.4 (208) | 0.81 | 69.7 (101) |
-| Global ICP, S = 32 | O(SIn) | 1.73 | 43.8 (220) | 1.57 | 69.7 (101) |
-| Ours | O(N²K + NK² + HIn) | 0.26 | 98.0 (492) | 0.19 | 90.3 (131) |
+| Method | Complexity | ARKitScenes time | success | ScanNet++ time | success | Husky time | success |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Global ICP, S = 4 | O(SIn) | 0.26 | 28.3 (142) | 0.25 | 51.7 (75) | 0.37 | 12.0 (11) |
+| Global ICP, S = 8 | O(SIn) | 0.47 | 40.6 (204) | 0.44 | 66.2 (96) | 0.66 | 27.2 (25) |
+| Global ICP, S = 16 | O(SIn) | 0.89 | 41.4 (208) | 0.81 | 69.7 (101) | 1.29 | 46.7 (43) |
+| Global ICP, S = 32 | O(SIn) | 1.73 | 43.8 (220) | 1.57 | 69.7 (101) | 2.61 | 46.7 (43) |
+| Ours | O(N²K + NK² + HIn) | 0.26 | 98.0 (492) | 0.19 | 90.3 (131) | 0.50 | 66.3 (61) |
 
 S yaw starts, I ICP iterations, n map points, H candidate poses of the grouped
-ICP. Success counts in brackets; ours equals the main results of Section 1.
+ICP. Success counts in brackets; ours equals the main results.
 
 - The time of global ICP grows linearly with S, but its success stops rising:
   from S = 16 to S = 32 it gains 12 registrations on ARKitScenes and none on
-  ScanNet++.
+  ScanNet++ and Husky.
 - Its start is the centroid of the piece placed on the centroid of the map.
   When the piece covers only part of the room, these centroids lie far apart
-  (on the six scenes we measured, 0.24 m median for the successful
-  registrations on ARKitScenes and 0.6-1.5 m on ScanNet++), beyond the 0.5 m
-  reach of the first ICP stage, so more yaw angles do not help.
-- Ours costs about as much as global ICP with 4 starts.
+  (on six scenes we measured, 0.24 m median for the successful registrations
+  on ARKitScenes and 0.6-1.5 m on ScanNet++), beyond the 0.5 m reach of the
+  first ICP stage, so more yaw angles do not help.
+- Our time is about that of global ICP with 4 starts on ARKitScenes and
+  ScanNet++, and between the 4- and 8-start times on Husky.
 
 <p>
-  <img src="figures/registration_cost.png" width="98%" alt="Registration time and success, global ICP against ours">
+  <img src="figures/registration_time.png" width="49%" alt="Registration time, global ICP against ours">
+  <img src="figures/registration_success.png" width="49%" alt="Registration success, global ICP against ours">
 </p>
+
+### Back end
+
+Cluster-constrained ICP against plain ICP from the same initial poses (every
+RGB-D point searches the whole LiDAR map; `--gicp=plain`), same coupling and
+selection:
+
+| Back end | ARKitScenes | ScanNet++ | Husky |
+| --- | --- | --- | --- |
+| Cluster-constrained ICP (ours) | 0.26 s, 492 | 0.19 s, 131 | 0.50 s, 61 |
+| Plain ICP, same initial poses | 0.46 s, 492 | 0.32 s, 131 | 1.16 s, 63 |
+
+The cluster constraint makes the back end 1.7-2.3 times faster at a similar
+success.
+
+Share of the back-end time per stage (`--stages`: CUDA-synchronised timers at
+every stage boundary; the poses equal those of the untimed run):
+
+| Stage | ARKitScenes | ScanNet++ | Husky |
+| --- | --- | --- | --- |
+| Matching (node cost, FGW with 12 starts, groupings) | 3.0 % | 4.0 % | 2.8 % |
+| Candidate poses (anchors, voxel filters, scores) | 13.8 % | 10.7 % | 10.5 % |
+| Cluster-constrained ICP | 64.2 % | 64.2 % | 69.2 % |
+| J and selection | 2.6 % | 2.0 % | 3.2 % |
+| Final full-map ICP | 16.4 % | 19.1 % | 14.2 % |
+
+Per registration the FGW matching takes 3-6 ms (median), the
+cluster-constrained ICP 110-360 ms.

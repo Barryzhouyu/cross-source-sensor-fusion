@@ -7,11 +7,25 @@ score as progressive_grouping.py (register_hyps_anchor, grouped_icp, plain_icp, 
                       stops and early exit exactly as the per-candidate loop (frozen when it converges or has < 3 matches).
   Procrustes, transforms, raster lookups (grouped score), voxel filters and J in torch (float64).
 Host side: the selection logic on <= 29 anchor poses (sort, NMS 15 deg / 0.5 m) and the min over the candidates' J."""
-import math
+import math, time
 import numpy as np
 import torch
 import open3d.core as o3c
 from torch.utils.dlpack import from_dlpack, to_dlpack
+
+ST = None; _LAST = [0.0]            # --stages (2026-12-18): seconds per back-end stage of one registration, CUDA synchronised at every boundary
+
+
+def tick_start():
+    global ST
+    ST = {}; torch.cuda.synchronize(); _LAST[0] = time.perf_counter()
+
+
+def tick(k):
+    if ST is None:
+        return
+    torch.cuda.synchronize(); n = time.perf_counter(); ST[k] = ST.get(k, 0.0) + n - _LAST[0]; _LAST[0] = n
+
 
 DEV = torch.device('cuda'); OD = o3c.Device('CUDA:0'); F = torch.float64; OFF = 100.0; STAGES = (0.5, 0.25, 0.15); ITERS = 15
 
@@ -127,7 +141,7 @@ def scores(P, wi, lj, poses_y, poses_t, raster, tau=0.3):
 def register_hyps_anchor(hyps, inits, cam_pts, raster, lid_pts, Q, top=3, icp='grouped'):
     """GPU version of progressive_grouping.register_hyps_anchor (same inputs, inits = anchor_poses(...); cam_pts / Q = raw RGB-D points,
     voxelised here at 0.08 m / 0.1 m as the caller did).  Returns best (psi, t) numpy, its J, [(g, pose, J)] per hypothesis."""
-    mp = get_map(lid_pts); cp = [voxel(T(p), 0.08) for p in cam_pts]; Qs = voxel(T(Q), 0.1); rec = []
+    tick('anchors'); mp = get_map(lid_pts); cp = [voxel(T(p), 0.08) for p in cam_pts]; Qs = voxel(T(Q), 0.1); rec = []; tick('voxel')
     if not inits:
         return None, 1.0, rec
     iy = T([p[0] for p in inits]); it = T(np.array([p[1] for p in inits]))
@@ -149,6 +163,7 @@ def register_hyps_anchor(hyps, inits, cam_pts, raster, lid_pts, Q, top=3, icp='g
             if len(sel) == top:
                 break
         starts += sel; owner += [h] * len(sel)
+    tick('score')
     if not starts:
         return None, 1.0, rec
     C = len(starts); y0 = T([p[0] for p in starts]); t0 = T(np.array([p[1] for p in starts]))
@@ -161,7 +176,7 @@ def register_hyps_anchor(hyps, inits, cam_pts, raster, lid_pts, Q, top=3, icp='g
     else:                                               # 'plain': the same starts, every RGB-D point searches the whole LiDAR map
         cam_all = torch.cat(cp); S = cam_all.repeat(C, 1); lab = torch.zeros(len(S), dtype=F, device=DEV)
         cid = torch.arange(C, device=DEV).repeat_interleave(len(cam_all)); idx, shift = mp.plain, False
-    y, t = batch_icp(S, lab, cid, y0, t0, idx, shift); J = J_batch(Qs, y, t).cpu().numpy(); yn, tn = y.cpu().numpy(), t.cpu().numpy()
+    y, t = batch_icp(S, lab, cid, y0, t0, idx, shift); tick('icp'); J = J_batch(Qs, y, t).cpu().numpy(); yn, tn = y.cpu().numpy(), t.cpu().numpy(); tick('J')
     for h, g in enumerate(hyps):
         cs = [c for c in range(C) if owner[c] == h]
         if cs:

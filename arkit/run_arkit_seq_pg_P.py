@@ -65,6 +65,7 @@ WMODE = next((a.split('=')[1] for a in sys.argv if a.startswith('--w=')), None);
 FLIP = next((x.split('=')[1] for x in sys.argv if x.startswith('--flip=')), None); SUF += f'_flip{FLIP}' if FLIP else ''   # --flip=180|4 (2026-12-14), see the docstring
 RETRY = '--retry' in sys.argv; SUF += '_retry' if RETRY else ''; QBI = '--qbi' in sys.argv; SUF += '_qbi' if QBI else ''; SUPPORT = '--support' in sys.argv; SUF += '_support' if SUPPORT else ''; DIAG = '--diag' in sys.argv; SUF += '_diag' if DIAG else ''; GDIAG = '--gdiag' in sys.argv; SUF += '_gdiag' if GDIAG else ''; DIAGK = set(os.environ.get('DIAG_KEYS', '').split()); SUF += '_keys' if DIAGK and SUPPORT else ''   # --diag (2026-12-02, diag_icp.py): failure diagnosis of the back end; DIAG_KEYS = only these pieces
 TIMING = '--timing' in sys.argv; SUF += '_timing' if TIMING else ''; GPU = '--gpu' in sys.argv; SUF += '_gpu' if GPU else ''; NST = next((int(a.split('=')[1]) for a in sys.argv if a.startswith('--icpstarts=')), None); SUF += f'_st{NST}' if NST else '';      # --gpu (2026-12-16): back end on CUDA (gpu_icp.py)
+STAGES = '--stages' in sys.argv and GPU; SUF += '_stages' if STAGES else ''      # --stages (with --gpu --timing, 2026-12-18): seconds per back-end stage, columns st_<stage>
 RTAG = next((a.split('=')[1] for a in sys.argv if a.startswith('--tag=')), None); SUF += f'_{RTAG}' if RTAG else ''      # --tag=X: extra suffix, so a rerun never overwrites earlier outputs
 REFSTATS = '--refstats' in sys.argv; SUF += '_refstats' if REFSTATS else '';      # --refstats (2026-12-13): no registration; per piece, at the reference pose: J_ref, footprint, share of the map footprint, RGB-D nodes
 DENSE = '--dense' in sys.argv; SUF += '_dense' if DENSE else ''     # --dense (2026-12-13): dense 4-D structure tensor as before (default now factorised)
@@ -194,6 +195,8 @@ def reg(cam, lid, semantic, raster, Q, alpha=0.8):
         M = sonata_cost(cam, lid)
     else:
         M = semantic_cost(cam, lid) if semantic else geometric_cost(cam, lid)
+    if STAGES:
+        gpu_icp.tick('cost')
     if FEATLOG:                                          # --featlog: per RGB-D node, the rank of its true LiDAR node under the node cost M (0 = the most similar one)
         from seg_variants import true_cluster
         tr_, lb_ = lidar_index(lid['pts']); rr = []
@@ -218,6 +221,8 @@ def reg(cam, lid, semantic, raster, Q, alpha=0.8):
             L4 = np.zeros((len(M), len(M), K + 1, K + 1)); L4[:, :, :K, :K] = standard_tensor(CS, CL)
         import o2o_gw                                   # --var=o2o: the same objective, a LiDAR node takes at most one RGB-D node
         sols = (o2o_gw.fgw_one2one if VAR == 'o2o' else srfgw_tensor)(np.c_[M, np.full(len(M), np.quantile(M, 0.25))], L4, cam['w'], alpha); GF = min(sols, key=lambda s: s[0])[1]; G = GF[:, :K]
+        if STAGES:
+            gpu_icp.tick('fgw')
         hyps, seen = [], set()
         for _, Gr in sorted(sols, key=lambda s: s[0])[:1 if VAR == 'prog1' else 6]:
             g = o2o_gw.groups(Gr) if VAR == 'o2o' else {i: int(j) for i, j in enumerate(Gr.argmax(1)) if j < K}; key = tuple(sorted(g.items()))
@@ -261,6 +266,8 @@ def reg(cam, lid, semantic, raster, Q, alpha=0.8):
             from diag_icp import group_check
             LOG[CUR]['gdiag'] = group_check(G, fulls, cX_, lX_, cam['pts'], lambda p: pose_error(p, Q[:, :2], *cam['gtp']))
         return C[sel['J']]['pose']
+    if STAGES:
+        gpu_icp.tick('hyps')
     GA = G / cam['w'][:, None] if ARANK else G           # --arank=pi: anchors ranked by the row-normalised coupling (share of the node's own mass)
     if GPU:                                             # --gpu: the same candidates, grouped ICP, J and selection on CUDA (gpu_icp.py)
         p, jv, rec = gpu_icp.register_hyps_anchor(hyps, PG_anchor_poses(anchors_of(GA), cam['X'][:, :2], lid['X'][:, :2]), cam['pts'], raster, lid['pts'], Q, icp=GICP)
@@ -428,8 +435,10 @@ for v, A in enumerate(videos, 1):
             if GONLY:                                   # --gonly: only the map without labels; the labelled-map columns are left empty
                 row |= {'err_ours': np.inf, 'yaw_ours': np.inf, 'ok_ours': 0, 'pose_ours': ''}
             for m, ln, rr, s_ in ((('G', lid0, R0, False),) if not SLIDE else ()) + ((('ours', lidm, Rm, sem),) if not GONLY else ()):
-                t_reg = time.perf_counter(); p_ = flip_rescue(Q, icp_ref(Q, reg(cam, ln, s_, rr, Q))); t_reg = time.perf_counter() - t_reg; e, ye = pose_error(p_, Q[:, :2], d['y0'], d['t0'])
+                t_reg = time.perf_counter(); gpu_icp.tick_start() if STAGES else None; r_ = reg(cam, ln, s_, rr, Q); gpu_icp.tick('select') if STAGES else None
+                p_ = flip_rescue(Q, icp_ref(Q, r_)); gpu_icp.tick('final') if STAGES else None; t_reg = time.perf_counter() - t_reg; e, ye = pose_error(p_, Q[:, :2], d['y0'], d['t0'])
                 if TIMING:
+                    row |= {f'st_{k_}': round(v_, 5) for k_, v_ in (gpu_icp.ST or {}).items()} if STAGES else {}
                     row[f'sec_{m}'] = round(t_reg, 4)       # --timing: FGW + candidate poses + ICP + J + final ICP of this registration
                     XJ = np.c_[Q[:, :2] @ rot2(p_[0]).T + p_[1], Q[:, 2]] if p_ is not None else None          # (2026-12-13) J of the returned pose, as the visit gate J_A; after the clock
                     row[f'J_{m}'] = round(float(np.mean(TQ.query(XJ, distance_upper_bound=J_DO)[0] > J_DO)), 4) if p_ is not None else 1.0
