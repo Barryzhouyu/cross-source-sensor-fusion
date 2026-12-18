@@ -327,41 +327,54 @@ effect in the closed loop have not been measured.
 
 ## 14. Computational cost
 
-Matching time on the controlled experiment of Section 4 (median, ms). CLIPPER
-runs on the CPU, the other methods on the GPU. SG-Reg uses ground-truth class
-names. N RGB-D clusters, K LiDAR clusters, d feature dimension.
+Matching time on the controlled experiment of Section 4 (ARKitScenes, 66
+videos; median, ms). Every method gets the same clusters, features and cost
+matrix. CLIPPER runs on the CPU, the other methods on the GPU. SG-Reg is one
+forward pass of the published network with ground-truth class names. N RGB-D
+clusters (10 at k = 1, 80 at k = 8), K LiDAR clusters (median 10), d feature
+dimension.
 
 | Matching | Complexity per iteration | k = 1 | k = 8 |
 | --- | --- | --- | --- |
 | Node cost only | O(NKd) | 0.8 | 0.9 |
 | One-to-one FGW | O(N²K + NK²), plus an assignment problem | 2.7 | 4.9 |
 | ROMAN association (CLIPPER) | O(N²K²) | 6.0 | 19.3 |
-| SG-Reg | network | 64 | 81 |
+| SG-Reg | network | 63.5 | 80.5 |
 | Semi-relaxed FGW (pipeline) | O(N²K + NK²) | 1.5 | 2.1 |
 
-Registration time per piece against global ICP, on 3 ARKitScenes scenes (47
-registrations) and 3 ScanNet++ scenes (27 registrations); RTX 4070 SUPER,
-everything on the GPU. Median wall-clock time of one registration (s) and
-success rate (%). Global ICP aligns the centroids, starts from S evenly spaced
-yaw angles, runs point-to-point ICP on the whole map and keeps the pose with
-the lowest objective. Ours includes the FGW matching. Both run with
-`arkit/run_arkit_seq_pg_P.py --timing --gpu` (GPU back end in `arkit/gpu_icp.py`;
-global ICP: `--var=icponly --icpstarts=S`).
+<p>
+  <img src="figures/matching_cost.png" width="70%" alt="Matching time per method at k = 1 and k = 8">
+</p>
 
-| Method | ARKitScenes time | ARKitScenes success | ScanNet++ time | ScanNet++ success |
-| --- | --- | --- | --- | --- |
-| Global ICP, S = 4 | 0.24 | 97.9 | 0.26 | 48.1 |
-| Global ICP, S = 8 | 0.45 | 97.9 | 0.46 | 63.0 |
-| Global ICP, S = 16 | 0.86 | 100 | 0.87 | 70.4 |
-| Global ICP, S = 32 | 1.68 | 100 | 1.70 | 70.4 |
-| Ours | 0.26 | 100 | 0.22 | 92.6 |
+Registration time per piece against global ICP, on all registrations: 24
+ARKitScenes scenes (502 registrations) and 17 ScanNet++ scenes (145
+registrations); RTX 4070 SUPER, everything on the GPU. Median wall-clock time
+of one registration (s) and success rate (%). Global ICP aligns the centroids,
+starts from S evenly spaced yaw angles, runs point-to-point ICP on the whole map
+and keeps the pose with the lowest objective. Ours includes the FGW matching.
+Both run with `arkit/run_arkit_seq_pg_P.py --timing --gpu --tag=all` (GPU back
+end in `arkit/gpu_icp.py`; global ICP: `--var=icponly --icpstarts=S`).
 
-- The time of global ICP grows linearly with S. On ScanNet++ its success stops
-  at 70.4 %: per scene, the median distance between the centroid of a piece
-  (at the true pose) and the centroid of the map is 0.6-1.5 m, beyond the
-  0.5 m reach of the first ICP stage, so more yaw angles do not help.
-- On these ARKitScenes scenes that distance is 0.24 m (median over the
-  successful registrations), inside that reach, so global ICP succeeds there.
+| Method | Complexity | ARKitScenes time | ARKitScenes success | ScanNet++ time | ScanNet++ success |
+| --- | --- | --- | --- | --- | --- |
+| Global ICP, S = 4 | O(SIn) | 0.26 | 28.3 (142) | 0.25 | 51.7 (75) |
+| Global ICP, S = 8 | O(SIn) | 0.47 | 40.6 (204) | 0.44 | 66.2 (96) |
+| Global ICP, S = 16 | O(SIn) | 0.89 | 41.4 (208) | 0.81 | 69.7 (101) |
+| Global ICP, S = 32 | O(SIn) | 1.73 | 43.8 (220) | 1.57 | 69.7 (101) |
+| Ours | O(N²K + NK² + HIn) | 0.26 | 98.0 (492) | 0.19 | 90.3 (131) |
+
+S yaw starts, I ICP iterations, n map points, H candidate poses of the grouped
+ICP. Success counts in brackets; ours equals the main results of Section 1.
+
+- The time of global ICP grows linearly with S, but its success stops rising:
+  from S = 16 to S = 32 it gains 12 registrations on ARKitScenes and none on
+  ScanNet++.
+- Its start is the centroid of the piece placed on the centroid of the map.
+  When the piece covers only part of the room, these centroids lie far apart
+  (on the six scenes we measured, 0.24 m median for the successful
+  registrations on ARKitScenes and 0.6-1.5 m on ScanNet++), beyond the 0.5 m
+  reach of the first ICP stage, so more yaw angles do not help.
+- Ours costs about as much as global ICP with 4 starts.
 
 <p>
   <img src="figures/registration_cost.png" width="98%" alt="Registration time and success, global ICP against ours">
